@@ -8,6 +8,7 @@ package com.evolveum.polygon.sql.base;
 
 import com.evolveum.polygon.conndev.groovy.BaseGroovyConnectorConfiguration;
 import org.identityconnectors.common.security.GuardedString;
+import org.identityconnectors.framework.common.exceptions.ConfigurationException;
 import org.identityconnectors.framework.spi.ConfigurationProperty;
 
 /**
@@ -179,17 +180,22 @@ public class SqlConnectorConfiguration extends BaseGroovyConnectorConfiguration 
         return Boolean.TRUE.equals(scanTables) || Boolean.TRUE.equals(scanViews);
     }
 
+    /**
+     * Validates the required connection parameters. Throws a {@link ConfigurationException}
+     * naming the first missing parameter instead of letting it surface later as a
+     * {@code NullPointerException} during connection setup.
+     */
     @Override
     public void validate() {
         super.validate();
         if (jdbcUrl == null || jdbcUrl.isEmpty()) {
-            throw new IllegalArgumentException("JDBC URL is required");
+            throw new ConfigurationException("JDBC URL is required");
         }
         if (username == null || username.isEmpty()) {
-            throw new IllegalArgumentException("Username is required");
+            throw new ConfigurationException("Username is required");
         }
         if (password == null) {
-            throw new IllegalArgumentException("Password is required");
+            throw new ConfigurationException("Password is required");
         }
     }
 

@@ -8,6 +8,7 @@ package com.evolveum.polygon.sql.base.connection;
 
 import com.evolveum.polygon.sql.base.SqlConnectorConfiguration;
 import org.identityconnectors.common.security.GuardedString;
+import org.identityconnectors.framework.common.exceptions.ConfigurationException;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.DataProvider;
@@ -220,7 +221,49 @@ public class HikariConnectionPoolTest {
         configuration.setJdbcUrl(jdbcUrl);
 
         assertThat(configuration.isComplete()).isFalse();
-        assertThatIllegalArgumentException().isThrownBy(configuration::validate).withMessage("JDBC URL is required");
+        assertThatExceptionOfType(ConfigurationException.class).isThrownBy(configuration::validate).withMessage("JDBC URL is required");
+    }
+
+    /**
+     * Regression test for #13725: initializing the pool with a missing password used to
+     * throw a bare NullPointerException on {@code getPassword().access(...)}.
+     */
+    @Test
+    public void testInitializeWithMissingPasswordThrowsConfigurationException() {
+        configuration.setPassword(null);
+
+        pool = new HikariConnectionPool(configuration);
+
+        assertThatExceptionOfType(ConfigurationException.class)
+                .isThrownBy(pool::initialize)
+                .withMessage("Password is required");
+    }
+
+    @DataProvider
+    public Object[][] missingUsernames() {
+        return new Object[][] { { null }, { "" } };
+    }
+
+    @Test(dataProvider = "missingUsernames")
+    public void testInitializeWithMissingUsernameThrowsConfigurationException(String username) {
+        configuration.setUsername(username);
+
+        pool = new HikariConnectionPool(configuration);
+
+        assertThatExceptionOfType(ConfigurationException.class)
+                .isThrownBy(pool::initialize)
+                .withMessage("Username is required");
+    }
+
+    @Test
+    public void testInitializeWithMissingJdbcUrlThrowsConfigurationException() {
+        configuration.setJdbcUrl(null);
+
+        pool = new HikariConnectionPool(configuration);
+
+        assertThatExceptionOfType(ConfigurationException.class)
+                .isThrownBy(pool::initialize)
+                .withMessage("JDBC URL is required");
     }
 
     @Test

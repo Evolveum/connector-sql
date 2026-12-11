@@ -27,6 +27,11 @@ public class HikariConnectionPool {
     }
 
     public void initialize() {
+        // Fail fast with a clear ConfigurationException instead of an NPE deep in the pool
+        // setup (e.g. a missing password) — every connection-requiring path funnels through
+        // here, so this guards test(), data operations and schema detection alike.
+        configuration.validate();
+
         var config = new HikariConfig();
 
         config.setJdbcUrl(configuration.getJdbcUrl());
