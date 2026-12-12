@@ -18,6 +18,8 @@ import org.identityconnectors.framework.common.objects.Attribute;
 import org.identityconnectors.framework.common.objects.OperationOptions;
 import org.identityconnectors.framework.common.objects.Uid;
 
+import java.sql.SQLException;
+import java.util.LinkedHashSet;
 import java.util.Collection;
 import java.util.Set;
 
@@ -47,6 +49,14 @@ final class SqlCreateOperation implements CreateOperationHandler {
         var connection = operationContext.get(SqlWriteContext.class).connection();
         var table = support.tablePath();
         var uidDefinition = support.uidDefinition();
+        String sequence = objectClass.sql().sequence();
+        if (sequence != null) {
+            if (support.suppliedUid(createAttributes) != null) {
+                throw support.invalid("The database assigns the UID");
+            }
+            createAttributes = new LinkedHashSet<>(createAttributes);
+            createAttributes.add(nextUid(connection.getConnection(), sequence));
+        }
         var suppliedUid = support.suppliedUid(createAttributes);
         var columnValues = support.createColumnValues(table, createAttributes);
         var insert = new SQLInsertClause(
@@ -74,6 +84,22 @@ final class SqlCreateOperation implements CreateOperationHandler {
         // Give the coordinator the canonical UID before it creates child attributes.
         var created = support.requireByUid(connection, uid, false);
         return new Result(objectClass.objectClass(), created.getUid(), created);
+    }
+
+    // PostgreSQL and H2 both accept a bound sequence name. Allocation happens on the
+    // coordinator lease, so a sequence insert also works with a one-connection pool.
+    private static Uid nextUid(java.sql.Connection connection, String sequence) {
+        try (var statement = connection.prepareStatement("SELECT nextval(?)")) {
+            statement.setString(1, sequence);
+            try (var rows = statement.executeQuery()) {
+                if (!rows.next() || rows.getString(1) == null) {
+                    throw new ConnectorException("Sequence returned no UID");
+                }
+                return new Uid(rows.getString(1));
+            }
+        } catch (SQLException e) {
+            throw new ConnectorException("Failed to allocate sequence UID", e);
+        }
     }
 
     private Path<?> generatedKeyPath(SqlAttributeMapping mapping, Path<?> table) {

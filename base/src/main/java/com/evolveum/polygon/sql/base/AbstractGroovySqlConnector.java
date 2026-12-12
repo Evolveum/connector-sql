@@ -117,12 +117,17 @@ public abstract class AbstractGroovySqlConnector
         } catch (Exception e) {
             throw new ConnectionFailedException("Connection test failed: " + e.getMessage());
         }
+        var policy = context.configuration().connectionPolicy();
+        if (policy != null) {
+            policy.startup(context);
+        }
     }
 
     @Override
     public Schema schema() {
         initializeCore();
-        return context.schema().connIdSchema();
+        // initializeCore also builds handlers for schema-only, offline configurations.
+        return operationSchema(context);
     }
 
     @Override

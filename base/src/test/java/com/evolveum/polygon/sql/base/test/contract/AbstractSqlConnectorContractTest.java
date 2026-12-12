@@ -147,7 +147,7 @@ public abstract class AbstractSqlConnectorContractTest {
     }
 
     @Test
-    public final void combinesPrimaryAndChildResultDeltas() {
+    public final void primaryAndChildWritesDoNotEchoRequestedDeltas() {
         var userClass = objectClass(USER);
         var username = attributeName(USER, "username");
         var emails = attributeName(USER, EMAILS);
@@ -159,7 +159,7 @@ public abstract class AbstractSqlConnectorContractTest {
                 AttributeDeltaBuilder.build(emails, List.of("result@example.com")));
 
         assertThat(connector.updateDelta(userClass, uid, changes, OPTIONS))
-                .containsExactlyInAnyOrderElementsOf(changes);
+                .isEmpty();
         var updated = get(userClass, uid);
         assertThat(value(updated, username)).isEqualTo("result-deltas-updated");
         assertThat(values(updated, emails)).containsExactly("result@example.com");

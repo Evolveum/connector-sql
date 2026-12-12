@@ -7,6 +7,7 @@
 package com.evolveum.polygon.sql.base;
 
 import com.evolveum.polygon.conndev.groovy.BaseGroovyConnectorConfiguration;
+import com.evolveum.polygon.sql.base.catalog.JdbcConnectionPolicy;
 import org.identityconnectors.common.security.GuardedString;
 import org.identityconnectors.framework.common.exceptions.ConfigurationException;
 import org.identityconnectors.framework.spi.ConfigurationProperty;
@@ -17,6 +18,7 @@ import org.identityconnectors.framework.spi.ConfigurationProperty;
  */
 public class SqlConnectorConfiguration extends BaseGroovyConnectorConfiguration {
 
+    private final JdbcConnectionPolicy policy = JdbcConnectionPolicy.load(getClass());
     private String jdbcUrl;
     private String driverClassName;
     private String username;
@@ -36,7 +38,12 @@ public class SqlConnectorConfiguration extends BaseGroovyConnectorConfiguration 
 
     @ConfigurationProperty(required = true, groupMessageKey = "sql.basic", order = 0)
     public String getJdbcUrl() {
-        return jdbcUrl;
+        return policy == null ? jdbcUrl : policy.url(jdbcUrl, this);
+    }
+
+    /** Optional policy packaged by this connector, shared with catalog write checks. */
+    public JdbcConnectionPolicy connectionPolicy() {
+        return policy;
     }
 
     public void setJdbcUrl(String jdbcUrl) {
@@ -188,6 +195,10 @@ public class SqlConnectorConfiguration extends BaseGroovyConnectorConfiguration 
     @Override
     public void validate() {
         super.validate();
+        if (policy != null) {
+            policy.validateProperties(this);
+            getJdbcUrl();
+        }
         if (jdbcUrl == null || jdbcUrl.isEmpty()) {
             throw new ConfigurationException("JDBC URL is required");
         }

@@ -73,6 +73,13 @@ Structure:
 `readOnly`::
   The object class is read-only; create, update, and delete are disabled automatically
 
+`sequence`::
+  Set the qualified sequence name on a table class with a single writable key column.
+  For example, `sequence: public.employee_id_seq` allocates the UID with `SELECT nextval(?)` on the same connection as the INSERT.
+  Use this only on a database that supports this sequence syntax.
+  Leave `autoIncrement` off and omit the UID from create requests.
+  The public UID stays read-only even when the underlying key column participates in the INSERT.
+
 `onlyExplicitlyListed`::
   Only the explicitly listed attributes are considered (all other discovered columns are ignored)
 
@@ -116,7 +123,7 @@ Parsing is strict: a file must contain exactly one document, and unknown keys fa
 
 == Operation documents
 
-An operation document covers one or more of `create`, `update`, or `delete` per object class, under the same `objectClasses` root:
+An operation document can configure table operations or declare catalog handlers under the same `objectClasses` root. This example disables creation for the Employee class.
 
 [source,yaml]
 ----
@@ -131,6 +138,84 @@ objectClasses:
   Enables or disables the operation (e.g. `enabled: false` ≙ `disableCreate()`); `readOnly: true` on the schema disables all three automatically
 
 Search works out of the box for discovered tables; Groovy remains the front-end for scripted search behavior (custom query implementations, `where` predicates — see xref:search.adoc[search] and xref:custom-search.adoc[custom search]).
+
+== Prepared catalog operations
+
+A catalog class describes records managed through administrative statements or queries.
+List its attributes explicitly in the schema and add a `catalog` block in the operation document.
+This example maps the H2 user catalog to an Account class with string UID and NAME attributes.
+
+[source,yaml]
+----
+objectClasses:
+  Account:
+    catalog:
+      search:
+        columns:
+          __UID__: {column: user_name}
+          __NAME__: {column: user_name}
+        queries:
+          select: SELECT user_name FROM information_schema.users
+          where: {uid: 'user_name=?', name: 'user_name=?'}
+          page: ORDER BY user_name LIMIT ? OFFSET ?
+----
+
+The loader assembles the shared projection and ordered page once when it loads the catalog.
+Supply the predicates without the WHERE keyword.
+The list query has no predicate.
+Only fixed SQL belongs in these fragments. Bind values with JDBC question marks.
+Queries requiring different projections can instead supply complete statements under
+`list`, `uid`, `name` and optional `qualifiedName`.
+
+All three statements bind the batch size and offset last.
+Point queries bind the UID or name first.
+Order list results by a stable unique key so successive batches cover every record.
+Use `uidEncoding: int64` for decimal UID values and `nameQualifierColumn` with a `qualifiedName` query for two-part identifiers.
+Each requested lookup binds its `parameters` from the primary row and reads its declared `column` from the query result.
+A lookup marked `multiValued: true` returns distinct values.
+The connector uses batching internally and rejects external paging options for these searches.
+
+A catalog with only a search block has no write operations.
+To enable administrative writes, define `statements` and `mutations` alongside `search`.
+Each named statement contains fixed SQL and declares the encoding of each placeholder in `bindings`.
+The engine supports quoted, qualified and unquoted identifiers, guarded identifiers and UTC timestamps.
+The mutations block declares writable ConnId `fields`, maps `arguments` to those fields and lists ordered `sequences` for the supported verbs.
+Optional `principal` rules check protected identifiers, managed scopes, validity periods and direct grants before writing.
+A create sequence needs a `createdUid` query that returns the new UID immediately after the first command.
+The same leased connection serves all checks, statements and readback for an operation.
+The framework compiles its bundled Groovy catalog handlers using the host runtime and passes the YAML plan as data.
+
+Administrative statements can commit individually.
+An unconfirmed first write after a timeout or connection loss raises `UncertainOperationException`.
+A later failure raises `PartialOperationException` with the confirmed statement count and the UID when known.
+Reconcile the target state before retrying.
+Keep SQL development tracing disabled for statements that carry sensitive values.
+
+== Connection readiness
+
+A connector can bundle `/sql/connection.json` to add driver-specific URL constraints, configuration rules and prepared checks.
+The pool's liveness query runs separately.
+The following example requires at least one matching database login for each configured scope.
+
+[source,json]
+----
+{
+  "configuredScopes": {"properties": ["username"], "checks": ["login"]},
+  "checks": {
+    "login": {
+      "query": "SELECT COUNT(*) FROM information_schema.users WHERE UPPER(user_name)=?",
+      "expect": "positive",
+      "failure": "permission-denied",
+      "message": "Configured SQL principal does not exist"
+    }
+  }
+}
+----
+
+`startupChecks` names queries without arguments.
+`configuredScopes` normalizes distinct identifiers to uppercase and binds each one separately.
+The `row` expectation requires a result row and `positive` requires a positive count in its first column.
+Without an expectation the query only has to execute successfully.
 
 == Groovy to YAML fallback
 

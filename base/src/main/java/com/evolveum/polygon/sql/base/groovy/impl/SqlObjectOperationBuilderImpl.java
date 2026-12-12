@@ -15,6 +15,7 @@ import com.evolveum.polygon.conndev.spi.ObjectUpdateOperation;
 import com.evolveum.polygon.sql.base.SqlBaseContext;
 import com.evolveum.polygon.sql.base.build.api.SqlObjectClassDefinition;
 import com.evolveum.polygon.sql.base.build.api.SqlObjectOperationSupportBuilder;
+import com.evolveum.polygon.sql.base.catalog.CatalogPlan;
 import com.evolveum.polygon.sql.base.write.SqlWriteHandlers;
 
 import static com.evolveum.polygon.conndev.concepts.DefinitionValue.detected;
@@ -53,6 +54,12 @@ public class SqlObjectOperationBuilderImpl extends BaseObjectOperationSupportBui
             disableUpdate();
             disableDelete();
         }
+    }
+
+    @Override
+    public SqlObjectOperationSupportBuilder catalog(CatalogPlan plan) {
+        plan.bind(this);
+        return this;
     }
 
     public boolean isCreateDisabled() {

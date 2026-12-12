@@ -6,10 +6,17 @@
  */
 package com.evolveum.polygon.sql.base.build.api;
 
+import com.evolveum.polygon.conndev.annotations.Yaml;
+import com.evolveum.polygon.sql.base.catalog.CatalogPlan;
 import com.evolveum.polygon.conndev.build.api.ObjectOperationSupportBuilder;
 import com.evolveum.polygon.conndev.spi.ObjectClassOperation;
 
 public interface SqlObjectOperationSupportBuilder extends ObjectOperationSupportBuilder {
+
+    /** Bind prepared catalog reads and optional administrative write sequences. */
+    @Yaml.Key
+    @Yaml.ValueParser(CatalogPlan.Parser.class)
+    SqlObjectOperationSupportBuilder catalog(CatalogPlan plan);
 
     <T extends ObjectClassOperation> SqlObjectOperationSupportBuilder register(
             Class<T> operationType, T operation);

@@ -6,6 +6,7 @@
  */
 package com.evolveum.polygon.sql.base.write;
 
+import com.evolveum.polygon.conndev.spi.UncertainOperationException;
 import com.evolveum.polygon.sql.base.SqlBaseContext;
 import com.evolveum.polygon.sql.base.SqlConnectorConfiguration;
 import com.evolveum.polygon.sql.base.build.api.SqlObjectClassDefinition;
@@ -97,7 +98,7 @@ public class SqlOperationExecutorTest {
         context.commitFailure = new SQLException("commit failed", "08006");
         context.rollbackFailure = new SQLException("rollback failed");
         assertThatThrownBy(() -> executor(context, false).execute(scope -> "done"))
-                .isInstanceOf(ConnectionFailedException.class)
+                .isInstanceOf(UncertainOperationException.class)
                 .hasRootCause(context.commitFailure);
         assertThat(context.commitFailure.getSuppressed()).containsExactly(context.rollbackFailure);
         assertThat(context.events).containsExactly("open", "begin", "commit", "rollback", "close");

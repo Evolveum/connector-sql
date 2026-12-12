@@ -107,7 +107,13 @@ public class SqlSchemaBuilderImpl extends BaseSchemaBuilder<SqlSchemaBuilderImpl
     public static record SqlObjectClassMapping(
             DefinitionValue<String> schema,
             DefinitionValue<String> table,
-            List<SqlObjectJoin> joins) {
+            List<SqlObjectJoin> joins,
+            String sequence) {
+
+        public SqlObjectClassMapping(DefinitionValue<String> schema, DefinitionValue<String> table,
+                List<SqlObjectJoin> joins) {
+            this(schema, table, joins, null);
+        }
 
         public SqlObjectClassMapping {
             joins = List.copyOf(joins);

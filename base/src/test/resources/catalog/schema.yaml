@@ -1,0 +1,21 @@
+objectClasses:
+  Account:
+    onlyExplicitlyListed: true
+    attributes:
+      id: {connId: {name: __UID__, type: String}, creatable: false, updateable: false}
+      login: {connId: {name: __NAME__, type: String}, updateable: false}
+      active: {connId: {name: __ENABLE__, type: Boolean}}
+  Employee:
+    onlyExplicitlyListed: true
+    sequence: public.employee_id_seq
+    sql: {schema: public, table: employee}
+    attributes:
+      id: {connId: {name: __UID__}, sql: {type: INTEGER, primaryKey: true}}
+      login: {connId: {name: __NAME__}, sql: {type: VARCHAR, notNull: true}}
+      title: {connId: {name: title}, sql: {type: VARCHAR}, returnedByDefault: false}
+      city: {connId: {name: city}, sql: {type: VARCHAR}}
+  Principal:
+    onlyExplicitlyListed: true
+    attributes:
+      id: {connId: {name: __UID__, type: String}, creatable: false, updateable: false}
+      login: {connId: {name: __NAME__, type: String}, updateable: false}

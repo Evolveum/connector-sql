@@ -6,6 +6,8 @@
  */
 package com.evolveum.polygon.sql.base;
 
+import com.evolveum.polygon.conndev.spi.AttributeSelection;
+import org.identityconnectors.framework.common.objects.OperationOptions;
 import com.evolveum.polygon.sql.base.build.api.SqlAttributeDefinition;
 import com.evolveum.polygon.sql.base.build.api.SqlObjectClassDefinition;
 import com.querydsl.core.Tuple;
@@ -37,6 +39,10 @@ public final class SqlObjectMapper {
     }
 
     public Map<SqlAttributeDefinition, Collection<Path<?>>> selectColumns(Path<?> table) {
+        return selectColumns(table, null);
+    }
+
+    public Map<SqlAttributeDefinition, Collection<Path<?>>> selectColumns(Path<?> table, OperationOptions options) {
         Map<SqlAttributeDefinition, Collection<Path<?>>> columns = new HashMap<>();
         // UID and Name must be always selected
         var uidAttribute = objectClass.attributeFromConnIdName(Uid.NAME);
@@ -48,7 +54,7 @@ public final class SqlObjectMapper {
         }
 
         for (var attr : objectClass.attributes()) {
-            if (attr.sql() != null && attr.connId().isReturnedByDefault()) {
+            if (attr.sql() != null && AttributeSelection.includes(attr.connId(), options)) {
                 columns.put(attr, attr.sql().selectPaths(table));
             }
         }

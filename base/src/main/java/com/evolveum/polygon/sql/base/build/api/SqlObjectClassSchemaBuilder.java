@@ -32,6 +32,10 @@ public interface SqlObjectClassSchemaBuilder extends ObjectClassSchemaBuilder<Sq
     @Yaml.Sub
     SqlMapping sql();
 
+    /** Database sequence used to allocate a single-column primary key at insert time. */
+    @Yaml.Key
+    SqlObjectClassSchemaBuilder sequence(String name);
+
     /**
      * Sets SQL mapping using a Groovy closure.
      */

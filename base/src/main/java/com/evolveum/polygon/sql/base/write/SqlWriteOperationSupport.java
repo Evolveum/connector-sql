@@ -177,7 +177,7 @@ final class SqlWriteOperationSupport {
 
         for (var modification : modifications) {
             var definition = requireAttribute(modification.getName());
-            if (definition.emulated() || !definition.connId().isUpdateable()) {
+            if (definition.emulated() || definition.derivedFromUid() || !definition.connId().isUpdateable()) {
                 throw invalid("Attribute " + modification.getName() + " is not updatable");
             }
             if (definition.sql() == null) {

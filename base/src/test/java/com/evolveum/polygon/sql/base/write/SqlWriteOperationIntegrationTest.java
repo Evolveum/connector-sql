@@ -171,7 +171,7 @@ public class SqlWriteOperationIntegrationTest {
                 "email", List.of("updated@example.com"));
         assertThat(connector.updateDelta(
                 USER, createdUid, Set.of(emailReplacement), options()))
-                .containsExactly(emailReplacement);
+                .isEmpty();
         assertThat(value(get(USER, createdUid), "email")).isEqualTo("updated@example.com");
 
         var removeEmail = new AttributeDeltaBuilder()
@@ -279,7 +279,7 @@ public class SqlWriteOperationIntegrationTest {
 
         var replacement = AttributeDeltaBuilder.build("email", List.of("ignored@example.com"));
         assertThat(connector.updateDelta(USER, uid, Set.of(replacement), options()))
-                .containsExactly(replacement);
+                .isEmpty();
         connector.delete(USER, uid, options());
         assertThat(search(USER, null)).isEmpty();
     }

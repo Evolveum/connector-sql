@@ -1,0 +1,51 @@
+objectClasses:
+  Account:
+    catalog:
+      search:
+        columns:
+          __UID__: {column: id}
+          __NAME__: {column: login}
+          __ENABLE__: {column: active, type: Boolean}
+        uidEncoding: int64
+        queries:
+          select: SELECT * FROM directory
+          where: {uid: 'id=?', name: 'login=?'}
+          page: ORDER BY id LIMIT ? OFFSET ?
+      statements:
+        disable: {sql: 'UPDATE directory SET active=FALSE WHERE id=1'}
+      mutations:
+        fields:
+          __ENABLE__: {type: Boolean, create: false, update: true, acceptedValues: [false]}
+        arguments:
+          active: {attribute: __ENABLE__}
+        sequences:
+          update:
+            - statement: disable
+              when: {equals: {active: false}}
+  Principal:
+    catalog:
+      search:
+        columns:
+          __UID__: {column: id}
+          __NAME__: {column: login}
+        queries:
+          list: SELECT id, login FROM directory ORDER BY id LIMIT ? OFFSET ?
+          uid: SELECT id, login FROM directory WHERE id=? LIMIT ? OFFSET ?
+          name: SELECT id, login FROM directory WHERE login=? LIMIT ? OFFSET ?
+      statements:
+        create: {sql: "INSERT INTO directory VALUES(3,'NEWUSER',TRUE)"}
+        later: {sql: "INSERT INTO directory VALUES(3,'REPEATED',TRUE)"}
+        drop: {sql: "CALL interrupted_write()"}
+      mutations:
+        principal: {nameCase: upper, nameLength: 40, protectedNames: [ROOT]}
+        fields:
+          __NAME__: {type: String, create: true, required: true}
+        arguments:
+          name: {attribute: __NAME__}
+        createdUid: {query: "SELECT id FROM directory WHERE login=?", column: id, parameter: name}
+        sequences:
+          create:
+            - statement: create
+            - statement: later
+          delete:
+            - statement: drop

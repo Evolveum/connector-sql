@@ -13,6 +13,8 @@ import com.evolveum.polygon.conndev.schema.BaseObjectClassDefinitionBuilder;
 import com.evolveum.polygon.sql.base.schema.SqlChildJoinConfig;
 import com.evolveum.polygon.sql.base.schema.SqlJunctionJoinConfig;
 import com.evolveum.polygon.sql.base.schema.SqlObjectJoin;
+import org.identityconnectors.framework.common.objects.AttributeInfoBuilder;
+import org.identityconnectors.framework.common.objects.Uid;
 import org.identityconnectors.framework.common.objects.Name;
 import org.identityconnectors.framework.common.objects.ObjectClass;
 import org.identityconnectors.framework.common.objects.ObjectClassInfo;
@@ -28,6 +30,7 @@ public class SqlObjectClassSchemaBuilderImpl extends BaseObjectClassDefinitionBu
 
     private DefinitionValue<String> schema = DefinitionValue.emptyDefault();
     private DefinitionValue<String> table;
+    private String sequence;
     private Boolean onlyExplicitlyListed = false;
     private DefinitionValue<Boolean> readOnly = DefinitionValue.DEFAULT_FALSE;
     private final Set<String> explicitRemoteNames = new LinkedHashSet<>();
@@ -120,6 +123,15 @@ public class SqlObjectClassSchemaBuilderImpl extends BaseObjectClassDefinitionBu
     }
 
     @Override
+    public SqlObjectClassSchemaBuilder sequence(String name) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("Expected a sequence name");
+        }
+        sequence = name;
+        return this;
+    }
+
+    @Override
     public SqlMapping sql() {
         return new SqlMapping() {
             @Override
@@ -195,7 +207,14 @@ public class SqlObjectClassSchemaBuilderImpl extends BaseObjectClassDefinitionBu
                                                  Map<String, SqlAttributeDefinition> nativeAttrs,
                                                  Map<String, SqlAttributeDefinition> connIdAttrs) {
 
-        var sql = new SqlSchemaBuilderImpl.SqlObjectClassMapping(schema, table, objectJoins);
+        var sql = new SqlSchemaBuilderImpl.SqlObjectClassMapping(schema, table, objectJoins, sequence);
+        if (sequence != null) {
+            var uid = connIdAttrs.get(Uid.NAME);
+            if (Boolean.TRUE.equals(getReadOnly()) || uid == null || !uid.connId().isCreateable()
+                    || !(uid.sql() instanceof SqlAttributeMapping.SingleColumn)) {
+                throw new IllegalArgumentException("Sequence requires a single writable key column");
+            }
+        }
         var resolvedJoinConfigs = relatedAttributeJoinConfigs.stream()
                 .map(config -> {
                     var attribute = nativeAttrs.get(config.targetAttributeName());
@@ -208,8 +227,31 @@ public class SqlObjectClassSchemaBuilderImpl extends BaseObjectClassDefinitionBu
                 .toList();
 
         return new SqlObjectClassDefinition(
-                connIdInfo, nativeAttrs, connIdAttrs, sql, getReadOnly(),
+                publicSchema(connIdInfo, connIdAttrs), nativeAttrs, connIdAttrs, sql, getReadOnly(),
                 resolvedJoinConfigs, junctionJoinConfigs);
+    }
+
+    // A natural UID is inserted through NAME. The physical mapping stays writable for inserts
+    // even though the ConnId facade must never advertise UID as a user-supplied attribute.
+    private ObjectClassInfo publicSchema(ObjectClassInfo source, Map<String, SqlAttributeDefinition> fields) {
+        var uid = fields.get(Uid.NAME);
+        var name = fields.get(Name.NAME);
+        boolean readOnlyClass = Boolean.TRUE.equals(getReadOnly());
+        var attributes = new LinkedHashSet<org.identityconnectors.framework.common.objects.AttributeInfo>();
+        for (var field : source.getAttributeInfo()) {
+            boolean alias = field.is(Name.NAME) && name != null && name.derivedFromUid();
+            if (!readOnlyClass && !field.is(Uid.NAME) && !alias) {
+                attributes.add(field);
+                continue;
+            }
+            boolean natural = alias && !readOnlyClass && sequence == null && uid != null && uid.connId().isCreateable();
+            attributes.add(new AttributeInfoBuilder(field.getName(), field.getType()).setFlags(field.getFlags())
+                    .setNativeName(field.getNativeName()).setSubtype(field.getSubtype())
+                    .setDescription(field.getDescription()).setReferencedObjectClassName(field.getReferencedObjectClassName())
+                    .setRoleInReference(field.getRoleInReference()).setCreateable(natural).setUpdateable(false).build());
+        }
+        return new ObjectClassInfo(source.getType(), attributes, source.isContainer(), source.isAuxiliary(),
+                source.isEmbedded(), source.getDescription());
     }
 
     @Override

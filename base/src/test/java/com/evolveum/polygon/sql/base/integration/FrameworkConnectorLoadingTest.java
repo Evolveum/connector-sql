@@ -180,7 +180,7 @@ public class FrameworkConnectorLoadingTest {
         var replacement = AttributeDeltaBuilder.build(
                 "user_email", List.of("carol.updated@test.com"));
         assertThat(facade.updateDelta(person, uid, Set.of(replacement), options))
-                .containsExactly(replacement);
+                .isEmpty();
 
         var results = new ArrayList<ConnectorObject>();
         facade.search(person,

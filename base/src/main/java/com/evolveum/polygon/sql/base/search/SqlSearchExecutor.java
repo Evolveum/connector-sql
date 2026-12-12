@@ -49,7 +49,7 @@ public class SqlSearchExecutor {
     public void execute(Filter filter, ResultsHandler resultsHandler, OperationOptions options,
                         BooleanExpression additionalPredicate) {
         var tablePath = objectClass.sql().pathAlias("o");
-        var selectedAttributes = selectColumns(tablePath);
+        var selectedAttributes = objectMapper.selectColumns(tablePath, options);
 
         try (var connection = context.getConnection()) {
             int pageSize = 200;
