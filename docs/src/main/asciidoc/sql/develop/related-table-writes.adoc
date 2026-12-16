@@ -12,7 +12,8 @@ After the parent row is inserted, the framework inserts the child-table rows for
 * *single-valued embedded* — one child row for the single embedded value
 * *multi-valued embedded* — one child row per embedded value
 * *multi-valued simple attribute* — one child row per value
-* *junction table (many-to-many)* — one junction row per reference value
+
+Junction reference attributes are read-only navigation projections — rows of a *rich junction* (a junction table with attribute columns, exported as an object class of its own) are created, updated and deleted through the junction object class itself (see xref:relationships.adoc[]); the create request supplies the composite key columns or the junction's writable parent-link references.
 
 The join columns of each child row are populated from the parent's key (re-read from the database after the insert, so generated keys are covered).
 All inserts run in the same transaction as the parent insert.

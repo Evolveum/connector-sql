@@ -70,6 +70,21 @@ public final class SqlMappingDocumentation {
     }
 
     /**
+     * Attribute level: a writable link from a rich junction object back to one of its parents
+     * (WP 13777) — stored in the junction's own FK column(s).
+     */
+    public static String junctionLink(String junctionTable, String targetTable, List<String> columns) {
+        var quotedColumns = String.join(" + ", columns.stream().map(SqlMappingDocumentation::quote).toList());
+        return "Mapped to column "
+                + quotedColumns
+                + " of table "
+                + quote(junctionTable)
+                + " (references table "
+                + quote(targetTable)
+                + ')';
+    }
+
+    /**
      * Attribute level: a composite-key UID — the main key column plus the additional PK columns
      * of the given table.
      */

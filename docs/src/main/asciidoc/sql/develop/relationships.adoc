@@ -25,7 +25,10 @@ Multi-valued simple attribute::
   The child table has exactly one non-foreign-key column (the value column), and the foreign-key columns plus that value column form the primary key. Exposed as a multi-valued scalar attribute (of the value column's type) on the parent
 
 Junction table (many-to-many)::
-  Foreign key columns reference *two or more* distinct target tables, and the foreign key columns exactly match the child primary key. Exposed as a multi-valued reference attribute on the parent pointing at the target object class
+  Foreign key columns reference *two or more* distinct target tables, and the foreign key columns exactly match the child primary key. A *pure* junction (no attribute columns of its own) is not exported as an object class; both parents get a multi-valued reference attribute pointing at the target object class
+
+Rich junction (junction table with attribute columns)::
+  Detected like a pure junction (foreign key columns reference two or more tables and exactly match the primary key), but the table also carries non-foreign-key attribute columns (assignment status, timestamps, ...). Such a junction is a real entity and is *exported as an object class of its own*: its composite primary key becomes a single String `__UID__` composed of the key columns (delimited by `.`). Each parent gets a multi-valued navigation reference attribute *named after the junction table* (replacing the direct parent-to-parent reference), and the junction object class gets a single-valued, writable reference attribute back to each parent (named after the parent table, stored in the junction's own foreign-key column). Assignment rows are managed through the junction object class itself — create, update and delete — while the plain navigation references stay read-only
 
 A child table is only treated as a relationship when its foreign-key columns are all part of the primary key; a table whose primary key does not include the foreign-key columns (e.g. an independent surrogate `id`) is a standalone table, not a relationship.
 Detected child/embedded object classes are folded into the parent and are not exposed as separately manageable object classes (no create/update/delete handlers; the data is managed through the parent object class, see xref:related-table-writes.adoc[]).
@@ -58,7 +61,7 @@ The relationship values are resolved at search time in a batch: after the parent
 
 * Multi-valued attributes and references are populated during search; they are not part of the parent row's columns.
 * Filtering *through* a relationship is not part of the built-in filter translation — filter on the parent object class attributes (see xref:search.adoc[] and xref:custom-search.adoc[] for custom needs).
-* Child-table data is readable and writable through the parent object class — create, update and delete handle the related rows in the same transaction (see xref:related-table-writes.adoc[]).
+* Child-table data is readable and writable through the parent object class — create, update and delete handle the related rows in the same transaction (see xref:related-table-writes.adoc[]). Junction reference attributes are read-only navigation projections; rows of a rich junction object class are managed through that object class itself.
 * Read-only flat projections of additional tables (LEFT JOINs) are not relationships — configure them with the `join` block (see xref:schema-customization.adoc[joined attributes (read-only)]).
 * Incremental sync of related data is not wired yet.
 
@@ -68,4 +71,4 @@ To get relationships detected reliably:
 
 . Use real foreign key constraints where possible.
 . For convention-based detection, name the foreign key column exactly `<table>_id` and use an `id` column in the referenced table.
-. A junction table's primary key must be exactly the set of its foreign-key columns — a primary key that also contains a non-foreign-key (surrogate) column turns the table into a standalone table.
+. A junction table's primary key must be exactly the set of its foreign-key columns — a primary key that also contains a non-foreign-key (surrogate) column turns the table into a standalone table. Additional non-key *attribute* columns are fine: the table is then detected as a rich junction and exported as an object class of its own (see above).

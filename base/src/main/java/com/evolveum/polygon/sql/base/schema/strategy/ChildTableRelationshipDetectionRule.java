@@ -154,11 +154,19 @@ public class ChildTableRelationshipDetectionRule implements SqlResourceMappingRu
         // midPoint (ConnIdSchemaParser#determineParticipantRole) rejects reference attributes
         // without a role; the referring object class is the subject side of the detected link.
         ref.role(AttributeInfo.RoleInReference.SUBJECT);
-        ref.connId().multiValued(detected(true));
-        // Built-in writes currently support owned child rows, not links to independent objects.
-        ref.connId().creatable(detected(false));
-        ref.connId().updatable(detected(false));
-        ref.connId().description(detected(SqlMappingDocumentation.junctionReference(jr.junctionTable(), targetTable)));
+        // A rich junction exported as its own object class (WP 13777) references its own parents
+        // (parentTable == junctionTable): those links are managed writes — the assignment row is
+        // created, updated and deleted through the junction object itself, backed by the FK
+        // column. Every other detected reference stays a read-only navigation projection:
+        // built-in writes currently support owned child rows, not links.
+        var managedLink = jr.parentTable().equalsIgnoreCase(jr.junctionTable());
+        ref.connId().multiValued(detected(!managedLink));
+        ref.connId().creatable(detected(managedLink));
+        ref.connId().updatable(detected(managedLink));
+        ref.connId().description(detected(managedLink
+                ? SqlMappingDocumentation.junctionLink(jr.junctionTable(), targetTable,
+                        jr.targetJoinKeys().stream().map(ChildTableRelationship.JoinKey::childColumn).toList())
+                : SqlMappingDocumentation.junctionReference(jr.junctionTable(), targetTable)));
         ((SqlObjectClassSchemaBuilderImpl) objectClass).addJunctionJoinConfig(createJunctionConfig(jr));
     }
 

@@ -262,14 +262,27 @@ public class RenamedObjectClassPostgresTest {
         // The reference attributes on the junction still carry the midPoint-required role.
         assertMidPointAcceptableReferenceRoles(schema);
 
-        // The junction reference attribute keeps the table name as its attribute name ...
-        var reference = referenceAttribute(schema, "crew_role", "crew_member");
+        // The rich junction is exported as an object class of its own (WP 13777); the parent-side
+        // reference keeps the junction table name as its attribute name and points at the
+        // junction's object class ...
+        var reference = referenceAttribute(schema, "crew_role", "crew_member_role");
         assertThat(reference.getType()).isEqualTo(ConnectorObjectReference.class);
         assertThat(reference.isMultiValued()).isTrue();
         assertThat(reference.getRoleInReference())
                 .isEqualTo(AttributeInfo.RoleInReference.SUBJECT.toString());
-        // ... but the referenced object class is the declared name, not the detected table name.
-        assertThat(reference.getReferencedObjectClassName()).isEqualTo("CrewMember");
+        assertThat(reference.getReferencedObjectClassName()).isEqualTo("crew_member_role");
+
+        // ... and the junction object links back to both parents. The link to the renamed object
+        // class carries the declared name (WP 13580); links are single-valued and writable.
+        var memberLink = referenceAttribute(schema, "crew_member_role", "crew_member");
+        assertThat(memberLink.getReferencedObjectClassName()).isEqualTo("CrewMember");
+        assertThat(memberLink.isMultiValued()).isFalse();
+        assertThat(memberLink.isCreateable()).isTrue();
+        assertThat(memberLink.isUpdateable()).isTrue();
+        var roleLink = referenceAttribute(schema, "crew_member_role", "crew_role");
+        assertThat(roleLink.getReferencedObjectClassName()).isEqualTo("crew_role");
+        assertThat(roleLink.isCreateable()).isTrue();
+        assertThat(roleLink.isUpdateable()).isTrue();
 
         // The renamed object class itself carries the declared name in the schema.
         assertThat(findObjectClass(schema, "CrewMember").getAttributeInfo())
@@ -296,20 +309,23 @@ public class RenamedObjectClassPostgresTest {
             assertThat(handlers).containsKey(new ObjectClass("CrewMember"));
             assertThat(handlers).doesNotContainKey(new ObjectClass("crew_member"));
 
-            // Searching the other junction side resolves references stamped with the declared name.
+            // Searching the other junction side resolves references stamped with the junction
+            // object class (WP 13777: the reference points at the junction object, named after
+            // its table, carrying the composite key as the UID).
             var roles = search(connector, new ObjectClass("crew_role"));
             assertThat(roles).hasSize(6);
             var referenceValues = roles.stream()
-                    .flatMap(obj -> values(obj, "crew_member").stream())
+                    .flatMap(obj -> values(obj, "crew_member_role").stream())
                     .map(ConnectorObjectReference.class::cast)
                     .toList();
             assertThat(referenceValues).isNotEmpty();
             assertThat(referenceValues).allSatisfy(reference ->
                     assertThat(reference.getValue().getObjectClass())
-                            .isEqualTo(new ObjectClass("CrewMember")));
-            // role-2004 (crew_role_id 4, 'Station Security') is assigned to crew-1001 only.
+                            .isEqualTo(new ObjectClass("crew_member_role")));
+            // role-2004 (crew_role_id 4, 'Station Security') is assigned to crew-1001 only —
+            // the composite junction UID is "<crew_member_id>.<crew_role_id>".
             var stationSecurity = byUid(roles, "4");
-            assertThat(referenceUids(stationSecurity, "crew_member")).containsExactly("1");
+            assertThat(referenceUids(stationSecurity, "crew_member_role")).containsExactly("1.4");
 
             // The renamed object class itself is searchable, including its joined attributes.
             var members = search(connector, new ObjectClass("CrewMember"));

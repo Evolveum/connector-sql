@@ -19,6 +19,7 @@ import com.querydsl.core.types.dsl.BooleanExpression;
 import com.querydsl.sql.RelationalPathBase;
 import org.identityconnectors.framework.common.exceptions.ConnectorException;
 import org.identityconnectors.framework.common.objects.ConnectorObjectBuilder;
+import org.identityconnectors.framework.common.objects.Name;
 import org.identityconnectors.framework.common.objects.Uid;
 
 import java.math.BigDecimal;
@@ -99,7 +100,14 @@ final class SqlRelatedJoinResolverSupport {
         return result;
     }
 
-    static Map<JoinValues, String> targetUids(
+    /**
+     * Resolves the target rows' identifications for the given join values: the UID plus — when the
+     * target object class maps the {@code __NAME__} role to a column of its own (schema
+     * customization, e.g. a Groovy/YAML override; the {@code NameDefaultsToUidRule} copy is marked
+     * {@code derivedFromUid} and needs no resolution) — the mapped name value. The name column is
+     * selected in the same query; for derived names nothing extra is read.
+     */
+    static Map<JoinValues, TargetIdentification> targetIdentifications(
             SqlBaseContext context, SqlConnection connection,
             String targetTable, List<JoinKey> targetJoinKeys,
             Collection<JoinValues> requestedValues) {
@@ -115,6 +123,9 @@ final class SqlRelatedJoinResolverSupport {
             throw new ConnectorException(
                     "Object class " + definition.name() + " has no UID mapping");
         }
+        var nameDefinition = definition.attributeFromConnIdName(Name.NAME);
+        var resolveName = nameDefinition != null && !nameDefinition.derivedFromUid()
+                && nameDefinition.sql() != null;
 
         var criteria = requestedValues.stream()
                 .filter(JoinValues::isComplete)
@@ -125,6 +136,9 @@ final class SqlRelatedJoinResolverSupport {
         }
         var selected = new LinkedHashSet<Path<?>>();
         selected.addAll(uidDefinition.sql().selectPaths(tablePath));
+        if (resolveName) {
+            selected.addAll(nameDefinition.sql().selectPaths(tablePath));
+        }
         targetJoinKeys.stream()
                 .map(JoinKey::parentColumn)
                 .map(table::columnPath)
@@ -135,15 +149,31 @@ final class SqlRelatedJoinResolverSupport {
                 .from(tablePath)
                 .where(table.matchingAny(criteria))
                 .fetch();
-        var result = new LinkedHashMap<JoinValues, String>();
+        var result = new LinkedHashMap<JoinValues, TargetIdentification>();
         for (var row : rows) {
             var uidValues = uidDefinition.sql().valuesFromObject(new SqlTuple(tablePath, row));
             if (!uidValues.isEmpty() && uidValues.getFirst() != null) {
                 result.put(parentValues(table, row, targetJoinKeys),
-                        uidValues.getFirst().toString());
+                        new TargetIdentification(uidValues.getFirst().toString(),
+                                resolveName ? firstName(nameDefinition, tablePath, row) : null));
             }
         }
         return result;
+    }
+
+    private static String firstName(
+            SqlAttributeDefinition nameDefinition, RelationalPathBase<?> tablePath, Tuple row) {
+        for (var value : nameDefinition.sql().valuesFromObject(new SqlTuple(tablePath, row))) {
+            if (value != null) {
+                return value.toString();
+            }
+        }
+        return null;
+    }
+
+    /** A resolved target row: its UID and — when the name role is mapped to a column of its own —
+     * the name value from that column ({@code null} when unavailable or derived from the UID). */
+    record TargetIdentification(String uid, String name) {
     }
 
     static Map<String, Object> relatedCriteria(

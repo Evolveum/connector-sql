@@ -75,7 +75,13 @@ public final class SqlWriteHandlers {
                         .delete(sql.connection(), sql.parentValues(uid));
             }));
         }
+        var ownTable = objectClass.sql() != null ? objectClass.sql().getTableName() : null;
         for (var config : objectClass.junctionJoinConfigs()) {
+            if (ownTable != null && config.junctionTable().equalsIgnoreCase(ownTable)) {
+                // Self-targeted junction link of a rich junction object class (WP 13777): the
+                // primary row IS the junction row — the primary delete removes it directly.
+                continue;
+            }
             handlers.add(cleanup((uid, operationContext) -> {
                 var sql = operationContext.get(SqlWriteContext.class);
                 var parentValues = sql.parentValues(uid);

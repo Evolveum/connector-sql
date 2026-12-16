@@ -49,6 +49,12 @@ final class SqlCreateOperation implements CreateOperationHandler {
         var uidDefinition = support.uidDefinition();
         var suppliedUid = support.suppliedUid(createAttributes);
         var columnValues = support.createColumnValues(table, createAttributes);
+        if (suppliedUid == null
+                && uidDefinition.sql() instanceof SqlAttributeMapping.MultiColumn multiColumn) {
+            // Composite natural key (e.g. a detected rich junction table, WP 13777): the caller
+            // may supply the key columns individually instead of a pre-composed UID string.
+            suppliedUid = support.synthesizedCompositeUid(multiColumn, table, columnValues);
+        }
         var insert = new SQLInsertClause(
                 connection.getConnection(), context.getSqlTemplates(), table);
         support.applyColumnValues(insert, columnValues);

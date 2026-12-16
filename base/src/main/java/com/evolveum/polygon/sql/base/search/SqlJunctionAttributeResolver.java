@@ -18,6 +18,7 @@ import org.identityconnectors.framework.common.exceptions.ConnectorException;
 import org.identityconnectors.framework.common.objects.AttributeBuilder;
 import org.identityconnectors.framework.common.objects.ConnectorObjectBuilder;
 import org.identityconnectors.framework.common.objects.ConnectorObjectReference;
+import org.identityconnectors.framework.common.objects.Name;
 import org.identityconnectors.framework.common.objects.ObjectClass;
 
 import java.util.*;
@@ -102,10 +103,10 @@ public class SqlJunctionAttributeResolver implements AttributeResolver {
                 targetValues.add(target);
             }
 
-            var targetUids = SqlRelatedJoinResolverSupport.targetUids(
+            var targetIds = SqlRelatedJoinResolverSupport.targetIdentifications(
                     sqlContext, connection, config.targetObjectClass(),
                     config.targetJoinKeys(), targetValues);
-            applyResults(resolvedRows, targetUids);
+            applyResults(resolvedRows, targetIds);
         } catch (Exception e) {
             throw new ConnectorException(
                     "Failed to resolve junction attribute '" + attributeName
@@ -115,33 +116,52 @@ public class SqlJunctionAttributeResolver implements AttributeResolver {
 
     private void applyResults(
             List<ResolvedJunctionRow> rows,
-            Map<SqlRelatedJoinResolverSupport.JoinValues, String> targetUids) {
+            Map<SqlRelatedJoinResolverSupport.JoinValues,
+                    SqlRelatedJoinResolverSupport.TargetIdentification> targetIds) {
         // The reference's object class is the one mapped to the target table — the declared name
         // when the target table's object class was explicitly renamed, else the table name.
-        var targetObjectClass = objectClassName();
+        var definition = SqlRelatedJoinResolverSupport.findObjectClass(
+                sqlContext, config.targetObjectClass());
+        var targetObjectClass = definition != null
+                ? definition.name() : config.targetObjectClass();
+        // The __NAME__ role of the target object class definition decides the name carried by the
+        // identification: the default __NAME__ is a copy of the UID (derivedFromUid — the UID
+        // value), an explicitly mapped one (schema customization, e.g. a Groovy/YAML override)
+        // comes from its own column (resolved alongside the UID), and a target class without a
+        // name attribute gets none.
+        var nameDefinition = definition != null
+                ? definition.attributeFromConnIdName(Name.NAME) : null;
+
         var references = new LinkedHashMap<ConnectorObjectBuilder, List<ConnectorObjectReference>>();
         for (var row : rows) {
-            var targetUid = targetUids.get(row.targetValues());
-            if (targetUid == null) {
+            var target = targetIds.get(row.targetValues());
+            if (target == null) {
                 continue;
             }
-            var target = new ConnectorObjectBuilder();
-            target.setObjectClass(new ObjectClass(targetObjectClass));
-            target.setUid(targetUid);
+            var targetBuilder = new ConnectorObjectBuilder();
+            targetBuilder.setObjectClass(new ObjectClass(targetObjectClass));
+            targetBuilder.setUid(target.uid());
+            // Carry the name as well: midPoint's ConnId conversion skips the __UID__ attribute of
+            // an identification fragment (it expects convertUid() to add it — but convertUid only
+            // does that for full ConnectorObjects), so a reference identified by __UID__ alone
+            // would arrive with no identifiers at all and fail post-processing ("No identifiers
+            // in the shadow"). __NAME__ is converted as an ordinary attribute and is registered
+            // as the secondary identifier.
+            if (nameDefinition != null) {
+                if (nameDefinition.derivedFromUid()) {
+                    targetBuilder.setName(target.uid());
+                } else if (target.name() != null) {
+                    targetBuilder.setName(target.name());
+                }
+            }
             references.computeIfAbsent(row.parent(), ignored -> new ArrayList<>())
-                    .add(new ConnectorObjectReference(target.buildIdentification()));
+                    .add(new ConnectorObjectReference(targetBuilder.buildIdentification()));
         }
         for (var entry : references.entrySet()) {
             if (!entry.getValue().isEmpty()) {
                 entry.getKey().addAttribute(AttributeBuilder.build(attributeName, entry.getValue()));
             }
         }
-    }
-
-    private String objectClassName() {
-        var definition = SqlRelatedJoinResolverSupport.findObjectClass(
-                sqlContext, config.targetObjectClass());
-        return definition != null ? definition.name() : config.targetObjectClass();
     }
 
     private record ResolvedJunctionRow(

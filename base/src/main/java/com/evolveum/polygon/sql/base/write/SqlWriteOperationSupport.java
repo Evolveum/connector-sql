@@ -35,6 +35,11 @@ final class SqlWriteOperationSupport {
     private final SqlObjectClassDefinition objectClass;
     private final SqlObjectMapper objectMapper;
     private final Set<String> relatedAttributes = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
+    /**
+     * Writable junction-link attributes of a rich junction object class (WP 13777):
+     * attribute name → the junction's own FK column carrying the link value.
+     */
+    private final Map<String, String> junctionLinkColumns = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
 
     SqlWriteOperationSupport(SqlBaseContext context, SqlObjectClassDefinition objectClass) {
         this.context = context;
@@ -44,6 +49,27 @@ final class SqlWriteOperationSupport {
             if (!relatedAttributes.add(config.targetAttributeName())) {
                 throw new IllegalArgumentException(
                         "Multiple child-table handlers target attribute " + config.targetAttributeName());
+            }
+        }
+        // A rich junction object class references its own parents through self-targeted
+        // junction-join configs. Those reference attributes have no SQL mapping of their own —
+        // their writable values are stored in the junction's FK column.
+        var sqlMapping = objectClass.sql();
+        var ownTable = sqlMapping != null ? sqlMapping.getTableName() : null;
+        if (ownTable != null) {
+            for (var config : objectClass.junctionJoinConfigs()) {
+                if (!ownTable.equalsIgnoreCase(config.parentTable())
+                        || !ownTable.equalsIgnoreCase(config.junctionTable())) {
+                    continue;
+                }
+                if (config.targetJoinKeys().size() != 1) {
+                    continue;
+                }
+                var linkColumn = config.targetJoinKeys().getFirst().childColumn();
+                if (junctionLinkColumns.putIfAbsent(config.targetObjectClass(), linkColumn) != null) {
+                    throw new IllegalArgumentException(
+                            "Multiple junction links target attribute " + config.targetObjectClass());
+                }
             }
         }
     }
@@ -122,6 +148,15 @@ final class SqlWriteOperationSupport {
                 var uidDefinition = uidDefinition();
 
                 if (definition.sql() == null) {
+                    var linkColumn = junctionLinkColumns.get(attribute.getName());
+                    if (linkColumn != null) {
+                        if (!definition.connId().isCreateable()) {
+                            throw invalid("Attribute " + attribute.getName() + " is not creatable");
+                        }
+                        addJunctionLinkColumnValue(columnValues, table, attribute.getName(), linkColumn,
+                                singleValue(attribute.getName(), attribute.getValue()));
+                        continue;
+                    }
                     if (!isRelatedAttribute(attribute.getName())) {
                         throw invalid("Attribute " + attribute.getName()
                                 + " does not have a writable SQL mapping");
@@ -181,6 +216,17 @@ final class SqlWriteOperationSupport {
                 throw invalid("Attribute " + modification.getName() + " is not updatable");
             }
             if (definition.sql() == null) {
+                var linkColumn = junctionLinkColumns.get(modification.getName());
+                if (linkColumn != null) {
+                    var before = current.getAttributeByName(modification.getName());
+                    if (before == null) {
+                        before = AttributeBuilder.build(modification.getName());
+                    }
+                    var after = modification.applyTo(before);
+                    addJunctionLinkColumnValue(columnValues, table, modification.getName(), linkColumn,
+                            singleValue(modification.getName(), after.getValue()));
+                    continue;
+                }
                 if (!isRelatedAttribute(modification.getName())) {
                     throw invalid("Attribute " + modification.getName()
                             + " does not have a writable SQL mapping");
@@ -361,6 +407,119 @@ final class SqlWriteOperationSupport {
             }
             columnValues.put(path, columnValue.value());
         }
+    }
+
+    /**
+     * Maps a writable junction-link attribute value (WP 13777) onto the junction's FK column. The
+     * value may be a reference identification (uid, else name), a plain scalar, or {@code null}.
+     * The FK column of a detected junction is part of its PK, hence covered by the object class
+     * UID mapping; a column outside the UID mapping falls back to its own column attribute.
+     */
+    private void addJunctionLinkColumnValue(Map<Path<?>, Object> columnValues,
+            RelationalPathBase<?> table, String attributeName, String linkColumn, Object value) {
+        var connIdValue = toReferenceValue(attributeName, value);
+        if (connIdValue == null) {
+            return;
+        }
+        var linkMapping = findColumnMapping(uidDefinition().sql(), linkColumn);
+        if (linkMapping != null) {
+            putColumnValue(columnValues, linkMapping.dslPath(table), linkMapping.toSqlValue(connIdValue),
+                    linkColumn);
+            return;
+        }
+        var fkDefinition = objectClass.attributeFromConnIdName(linkColumn);
+        if (fkDefinition == null || fkDefinition.sql() == null) {
+            throw invalid("Attribute " + attributeName
+                    + " cannot be written: no SQL mapping for column " + linkColumn);
+        }
+        addColumnValues(columnValues, fkDefinition, connIdValue, table);
+    }
+
+    /** Finds the single-column mapping of {@code columnName} inside a (possibly composite) mapping. */
+    private SqlAttributeMapping.SingleColumn findColumnMapping(SqlAttributeMapping mapping, String columnName) {
+        if (mapping instanceof SqlAttributeMapping.MultiColumn multi) {
+            if (multi.mainColumn().column().value().equalsIgnoreCase(columnName)) {
+                return multi.mainColumn();
+            }
+            for (var additional : multi.additionalColumns()) {
+                if (additional.column().value().equalsIgnoreCase(columnName)) {
+                    return additional;
+                }
+            }
+            return null;
+        }
+        if (mapping instanceof SqlAttributeMapping.SingleColumn single
+                && single.column().value().equalsIgnoreCase(columnName)) {
+            return single;
+        }
+        return null;
+    }
+
+    /** Extracts the identifying value (uid, else name) of a reference write value. */
+    private Object toReferenceValue(String attributeName, Object value) {
+        if (value instanceof ConnectorObjectReference reference) {
+            var identification = reference.getValue();
+            if (identification != null) {
+                var uidAttribute = AttributeUtil.getUidAttribute(identification.getAttributes());
+                if (uidAttribute != null && !uidAttribute.getValue().isEmpty()) {
+                    return uidAttribute.getValue().getFirst();
+                }
+                for (var attribute : identification.getAttributes()) {
+                    if (Name.NAME.equals(attribute.getName()) && !attribute.getValue().isEmpty()) {
+                        return attribute.getValue().getFirst();
+                    }
+                }
+            }
+            throw invalid("Attribute " + attributeName
+                    + " requires an identified reference (uid or name)");
+        }
+        return value;
+    }
+
+    /**
+     * Puts a column value, reusing an existing entry for the same column (the UID/name mappings
+     * share key columns with plain column attributes) and rejecting conflicting values exactly
+     * like {@link #addColumnValues} does.
+     */
+    private void putColumnValue(Map<Path<?>, Object> columnValues, Path<?> path, Object value,
+            String columnName) {
+        var key = columnValues.keySet().stream()
+                .filter(existing -> existing.getMetadata().getName().equalsIgnoreCase(
+                        path.getMetadata().getName()))
+                .findFirst()
+                .orElse(path);
+        if (columnValues.containsKey(key)
+                && !Objects.deepEquals(columnValues.get(key), value)) {
+            throw invalid("Conflicting values for SQL column " + columnName);
+        }
+        columnValues.put(key, value);
+    }
+
+    /**
+     * Composes the UID string of a composite natural key (e.g. a detected rich junction table,
+     * WP 13777) from individually supplied key-column values — the inverse of
+     * {@link SqlAttributeMapping.MultiColumn#columnValues}. Returns {@code null} when any key
+     * column lacks a value.
+     */
+    Uid synthesizedCompositeUid(SqlAttributeMapping.MultiColumn mapping,
+            RelationalPathBase<?> table, Map<Path<?>, Object> columnValues) {
+        var valuesByColumn = new TreeMap<String, Object>(String.CASE_INSENSITIVE_ORDER);
+        columnValues.forEach((path, value) -> valuesByColumn.put(path.getMetadata().getName(), value));
+        var uid = new StringBuilder();
+        var main = mapping.mainColumn();
+        var mainValue = valuesByColumn.get(main.column().value());
+        if (mainValue == null) {
+            return null;
+        }
+        uid.append(connIdPart(main, mainValue));
+        for (var additional : mapping.additionalColumns()) {
+            var value = valuesByColumn.get(additional.column().value());
+            if (value == null) {
+                return null;
+            }
+            uid.append(mapping.delimiter()).append(connIdPart(additional, value));
+        }
+        return new Uid(uid.toString());
     }
 
     private Object singleValue(String attributeName, List<Object> values) {

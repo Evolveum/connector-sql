@@ -167,7 +167,9 @@ public class SqlSchemaTranslator {
 
     /**
      * Pre-phase: analyzes all tables for foreign key relationships and classifies
-     * child tables as SINGLE_VALUE_EMBEDDED, MULTI_VALUE_EMBEDDED, or JUNCTION_TABLE.
+     * child tables as SINGLE_VALUE_EMBEDDED, MULTI_VALUE_EMBEDDED, JUNCTION_TABLE (pure link
+     * tables), or rich junctions — junctions carrying their own attribute columns, which are
+     * exported as object classes of their own and referenced from both sides (WP 13777).
      */
     private void detectRelationships() {
         // Build case-insensitive table name lookup
@@ -221,57 +223,19 @@ public class SqlSchemaTranslator {
                     boolean fkColsArePk = fkCols.equals(pkCols);
 
                     if (fkColsArePk) {
-                        // JUNCTION: FKs to 2+ tables AND FK columns are the PK
-                        // Tables with independent PK (like project_membership with separate 'id')
-                        // are NOT treated as junction tables
-                        junctionTableNames.add(childName.toUpperCase());
+                        // A junction whose PK is exactly its FK columns may still carry its own
+                        // attribute columns (assignment status, timestamps, ...). Pure link tables
+                        // keep the historical projection; junctions with data columns are entities
+                        // and are exported as object classes of their own (WP 13777).
+                        var nonFkColumns = childTable.getColumns().stream()
+                                .filter(col -> !fkColumns.containsKey(col.getName().toUpperCase()))
+                                .map(SqlColumnMeta::getName)
+                                .toList();
 
-                        // Find the target table info for each FK target
-                        for (String targetKey : fkTargetTables) {
-                            var junctionTableForTarget = tableLookup.get(targetKey);
-                            if (junctionTableForTarget == null) {
-                                continue;
-                            }
-
-                            // Collect the FKs between junction and other targets (parent side)
-                            for (String otherTarget : fkTargetTables) {
-                                if (otherTarget.equals(targetKey)) {
-                                    continue;
-                                }
-                                var otherTable = tableLookup.get(otherTarget);
-                                if (otherTable == null) {
-                                    continue;
-                                }
-
-                                // Parent → target reference through junction
-                                List<JoinKey> parentKeys = new ArrayList<>();
-                                for (var fk : fkColumns.values()) {
-                                    if (fk.targetTable().toUpperCase().equals(otherTarget)) {
-                                        var referencedColumn = fk.referencedColumn() != null
-                                                ? fk.referencedColumn() : "id";
-                                        parentKeys.add(new JoinKey(referencedColumn, fk.childColumn()));
-                                    }
-                                }
-
-                                List<JoinKey> targetKeys = new ArrayList<>();
-                                for (var fk : fkColumns.values()) {
-                                    if (fk.targetTable().toUpperCase().equals(targetKey)) {
-                                        var referencedColumn = fk.referencedColumn() != null
-                                                ? fk.referencedColumn() : "id";
-                                        targetKeys.add(new JoinKey(referencedColumn, fk.childColumn()));
-                                    }
-                                }
-
-                                if (!parentKeys.isEmpty() && !targetKeys.isEmpty()) {
-                                    var parentName = otherTable.getName();
-                                    relationshipMap.computeIfAbsent(parentName, k -> new ArrayList<>())
-                                            .add(new JunctionRelationship(
-                                                    parentName, childName,
-                                                    parentKeys, targetKeys,
-                                                    junctionTableForTarget.getName(),
-                                                    ChildTableType.JUNCTION_TABLE, false));
-                                }
-                            }
+                        if (nonFkColumns.isEmpty()) {
+                            addPureJunctionRelationships(childName, fkColumns, fkTargetTables, tableLookup);
+                        } else {
+                            addRichJunctionRelationships(childName, fkColumns, fkTargetTables, tableLookup);
                         }
                     }
                     // Tables with 2+ FK targets but FK ≠ PK: no special treatment,
@@ -364,6 +328,112 @@ public class SqlSchemaTranslator {
             }
         }
     }
+
+    /**
+     * Pure junction (PK is exactly the FK columns, no attribute columns of its own): keeps the
+     * historical projection — the junction table itself is not exported as an object class, both
+     * parents get reference attributes pointing at each other through the link table.
+     */
+    private void addPureJunctionRelationships(String childName, Map<String, ForeignKeyMeta> fkColumns,
+                                              Set<String> fkTargetTables, Map<String, SqlTableInfo> tableLookup) {
+        // JUNCTION: FKs to 2+ tables AND FK columns are the PK
+        // Tables with independent PK (like project_membership with separate 'id')
+        // are NOT treated as junction tables
+        junctionTableNames.add(childName.toUpperCase());
+
+        // Find the target table info for each FK target
+        for (String targetKey : fkTargetTables) {
+            var junctionTableForTarget = tableLookup.get(targetKey);
+            if (junctionTableForTarget == null) {
+                continue;
+            }
+
+            // Collect the FKs between junction and other targets (parent side)
+            for (String otherTarget : fkTargetTables) {
+                if (otherTarget.equals(targetKey)) {
+                    continue;
+                }
+                var otherTable = tableLookup.get(otherTarget);
+                if (otherTable == null) {
+                    continue;
+                }
+
+                // Parent → target reference through junction
+                var parentKeys = keysToTarget(fkColumns, otherTarget);
+                var targetKeys = keysToTarget(fkColumns, targetKey);
+
+                if (!parentKeys.isEmpty() && !targetKeys.isEmpty()) {
+                    var parentName = otherTable.getName();
+                    relationshipMap.computeIfAbsent(parentName, k -> new ArrayList<>())
+                            .add(new JunctionRelationship(
+                                    parentName, childName,
+                                    parentKeys, targetKeys,
+                                    junctionTableForTarget.getName(),
+                                    ChildTableType.JUNCTION_TABLE, false));
+                }
+            }
+        }
+    }
+
+    /**
+     * Rich junction (PK is exactly the FK columns, but the table carries attribute columns): a real
+     * entity — exported as an object class of its own and referenced from both sides (WP 13777).
+     * For every FK target emits:
+     * <ul>
+     *   <li>a navigation reference on the parent, named after the junction table, whose target keys
+     *       are the junction's full PK (row-identifying), and</li>
+     *   <li>a writable single-valued link reference from the junction object back to the parent —
+     *       backed by the junction's own FK column on create/update.</li>
+     * </ul>
+     */
+    private void addRichJunctionRelationships(String childName, Map<String, ForeignKeyMeta> fkColumns,
+                                              Set<String> fkTargetTables, Map<String, SqlTableInfo> tableLookup) {
+        // Every FK column is also a PK column here, so the full PK identifies junction rows.
+        var junctionRowKeys = new ArrayList<JoinKey>();
+        for (var fk : fkColumns.values()) {
+            junctionRowKeys.add(new JoinKey(fk.childColumn(), fk.childColumn()));
+        }
+
+        for (String targetKey : fkTargetTables) {
+            var targetTable = tableLookup.get(targetKey);
+            if (targetTable == null) {
+                continue;
+            }
+            var targetName = targetTable.getName();
+            var targetKeys = keysToTarget(fkColumns, targetKey);
+            if (targetKeys.isEmpty()) {
+                continue;
+            }
+
+            // Parent → junction-object reference.
+            relationshipMap.computeIfAbsent(targetName, k -> new ArrayList<>())
+                    .add(new JunctionRelationship(
+                            targetName, childName,
+                            targetKeys, junctionRowKeys,
+                            childName,
+                            ChildTableType.JUNCTION_TABLE, false));
+
+            // Junction object → parent link, managed through the junction object itself.
+            relationshipMap.computeIfAbsent(childName, k -> new ArrayList<>())
+                    .add(new JunctionRelationship(
+                            childName, childName,
+                            junctionRowKeys, targetKeys,
+                            targetName,
+                            ChildTableType.JUNCTION_TABLE, false));
+        }
+    }
+
+    private static List<JoinKey> keysToTarget(Map<String, ForeignKeyMeta> fkColumns, String targetKey) {
+        var keys = new ArrayList<JoinKey>();
+        for (var fk : fkColumns.values()) {
+            if (fk.targetTable().toUpperCase().equals(targetKey)) {
+                var referencedColumn = fk.referencedColumn() != null ? fk.referencedColumn() : "id";
+                keys.add(new JoinKey(referencedColumn, fk.childColumn()));
+            }
+        }
+        return keys;
+    }
+
     private void translateTable(SqlTableInfo table) {
         if (table == null || table.getColumns() == null || table.getColumns().isEmpty()) {
             return;
@@ -372,7 +442,8 @@ public class SqlSchemaTranslator {
                 objectClass.hasObjectJoins() && table.getName().equals(objectClass.sql().table())
                         && (objectClass.sql().schema() == null || objectClass.sql().schema().isBlank()
                         || objectClass.sql().schema().equals(table.getSchema())));
-        // Explicit flat objects may use a table otherwise detected as a child/junction.
+        // Explicit flat objects may use a table otherwise detected as a child/junction. Only
+        // *pure* junction tables are projected away — rich junctions are exported (WP 13777).
         if (junctionTableNames.contains(table.getName().toUpperCase()) && !explicitJoinedRoot) {
             return;
         }
